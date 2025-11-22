@@ -30,8 +30,6 @@ members = [
   "examples/no_std/*",
   # Examples of compiling Bevy with automatic reflect type registration for platforms without `inventory` support.
   "examples/reflection/auto_register_static",
-  # Benchmarks
-  "benches",
   # Internal tools that are not published.
   "tools/*",
   # Bevy's error codes. This is a crate so we can automatically check all of the code blocks.
