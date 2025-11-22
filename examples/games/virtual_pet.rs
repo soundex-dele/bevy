@@ -1,12 +1,14 @@
 //! 3D Virtual Pet Game
-//! 
+//!
 //! A 3D virtual pet raising game based on Bevy engine, where players can feed, pet, play with and take care of virtual pets.
+use std::f32::consts::PI;
 
 use bevy::{
     animation::AnimationClip,
     asset::AssetEvent,
     camera::{Camera2d, Camera3d},
     input::ButtonInput,
+    light::{light_consts::lux::FULL_DAYLIGHT, CascadeShadowConfigBuilder},
     prelude::*,
     reflect::Reflect,
     scene::Scene,
@@ -19,6 +21,7 @@ use std::time::Duration;
 // =============================
 // Game State Management
 // =============================
+const CAMERA_FOCAL_POINT: Vec3 = vec3(0.0, 0.3, 0.0);
 
 // Game main state enumeration
 #[derive(States, Debug, Clone, Copy, Eq, PartialEq, Hash, Default)]
@@ -268,9 +271,11 @@ fn main() {
                 gameplay::handle_model_loading,
                 gameplay::update_game_time,
                 gameplay::update_pet_status,
+                gameplay::handle_pet_keyboard_input,
+                gameplay::move_pet,
                 gameplay::handle_status_changes,
                 gameplay::handle_pet_interaction,
-                gameplay::pet_raycast_system,
+                // gameplay::pet_raycast_system,
                 // gameplay::update_ui_status,
                 gameplay::handle_button_interactions,
                 gameplay::save_game_system,
@@ -293,6 +298,8 @@ fn setup(mut commands: Commands) {
 // =============================
 
 mod menu {
+    use crate::gameplay::MainCamera;
+
     use super::*;
     use bevy::app::AppExit;
 
@@ -313,7 +320,7 @@ mod menu {
         // Load menu background music (to be implemented later)
 
         // Create camera
-        commands.spawn(Camera2d);
+        commands.spawn((Camera2d, MainCamera));
     }
 
     // Main menu UI setup
@@ -330,7 +337,7 @@ mod menu {
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.1, 0.1, 0.2)),
-                Name::new("Main Menu Background")
+                Name::new("Main Menu Background"),
             ))
             .with_children(|parent| {
                 // Game title
@@ -346,7 +353,7 @@ mod menu {
                     //     margin: UiRect::bottom(Val::Px(50.0)),
                     //     ..default()
                     // },
-                    Name::new("Game Title")
+                    Name::new("Game Title"),
                 ));
 
                 // Button container
@@ -359,7 +366,7 @@ mod menu {
                             // spacing: Val::Px(20.0),
                             ..default()
                         },
-                        Name::new("Button Container")
+                        Name::new("Button Container"),
                     ))
                     .with_children(|parent| {
                         // New game button
@@ -379,7 +386,12 @@ mod menu {
                         );
 
                         // Settings button
-                        create_button(parent, &asset_server, "Settings", MenuButtonAction::Settings);
+                        create_button(
+                            parent,
+                            &asset_server,
+                            "Settings",
+                            MenuButtonAction::Settings,
+                        );
 
                         // Quit button
                         create_button(parent, &asset_server, "Quit Game", MenuButtonAction::Quit);
@@ -406,7 +418,7 @@ mod menu {
                 },
                 BorderRadius::all(Val::Px(4.0)),
                 BackgroundColor(Color::srgb(0.3, 0.3, 0.5)),
-                // MenuButtonAction(action),
+                action,
                 Name::new(format!("{} Button", text)),
             ))
             .with_children(|parent| {
@@ -460,7 +472,7 @@ mod menu {
                     MenuButtonAction::NewGame => {
                         info!("Starting new game");
                         menu_state.set(MenuState::NewGame);
-                        game_state.set(GameState::Loading);
+                        game_state.set(GameState::Gameplay);
                     }
                     MenuButtonAction::LoadGame => {
                         info!("Loading game");
@@ -481,9 +493,14 @@ mod menu {
     }
 
     // Menu cleanup
-    pub fn menu_cleanup(mut commands: Commands, query: Query<Entity, With<Node>>) {
-        for entity in &query {
-            // commands.entity(entity).despawn_recursive();
+    pub fn menu_cleanup(
+        mut commands: Commands,
+        mut camera_query: Query<&mut Camera, With<MainCamera>>,
+    ) {
+        // Despawn all 2D cameras when exiting the main menu
+
+        if let Ok(mut camera) = camera_query.single_mut() {
+            camera.is_active = !camera.is_active;
         }
     }
 }
@@ -519,6 +536,8 @@ mod gameplay {
     pub fn game_setup(
         mut commands: Commands,
         asset_server: Res<AssetServer>,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut materials: ResMut<Assets<StandardMaterial>>,
         mut windows: Query<&mut Window>,
     ) {
         info!("Setting up game scene...");
@@ -527,49 +546,43 @@ mod gameplay {
         if let Ok(mut window) = windows.single_mut() {
             // window.cursor.icon = CursorIcon::Hand;
         }
-
-        // Create 3D camera
+        let camera_entity = commands
+            .spawn((
+                Camera3d::default(),
+                Transform::from_xyz(0.7, 0.7, 1.0).looking_at(CAMERA_FOCAL_POINT, Vec3::Y),
+            ))
+            .insert(EnvironmentMapLight {
+                diffuse_map: asset_server.load("environment_maps/pisa_diffuse_rgb9e5_zstd.ktx2"),
+                specular_map: asset_server.load("environment_maps/pisa_specular_rgb9e5_zstd.ktx2"),
+                intensity: 150.0,
+                ..default()
+            })
+            .id();
         commands.spawn((
-            Camera3d::default(),
-            Transform::from_xyz(0.0, 2.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
-            Name::new("Main Camera"),
-            // Mark as main camera for raycasting
-            MainCamera,
+            Mesh3d(meshes.add(Plane3d::default().mesh().size(50.0, 50.0))),
+            MeshMaterial3d(materials.add(Color::srgb(0.1, 0.2, 0.1))),
         ));
-
-        // Create environment lighting
         commands.spawn((
             DirectionalLight {
-                illuminance: 10000.0,
+                illuminance: FULL_DAYLIGHT,
                 shadows_enabled: true,
                 ..default()
             },
-            Transform::from_rotation(Quat::from_euler(EulerRot::ZYX, 0.0, 1.0, -0.3)),
-            Name::new("Main Light"),
-        ));
-
-        // Create ambient light
-        commands.insert_resource(AmbientLight {
-            color: Color::srgb(1.0, 1.0, 1.0),
-            brightness: 1.0 / 5.0f32,
-            ..default()
-        });
-
-        // Create ground
-        commands.spawn((
-            // Mesh3d(),
-            MeshMaterial3d(asset_server.add(StandardMaterial {
-                base_color: Color::srgb(0.3, 0.7, 0.3),
+            Transform::from_rotation(Quat::from_euler(EulerRot::ZYX, 0.0, PI * -0.15, PI * -0.15)),
+            CascadeShadowConfigBuilder {
+                maximum_distance: 30.0,
+                first_cascade_far_bound: 0.9,
                 ..default()
-            })),
-            Name::new("Ground"),
-            // Add interactable marker
-            Interactable::default(),
+            }
+            .build(),
         ));
 
         // Try to load pet 3D model, use placeholder if failed
         if let Err(err) = load_pet_model(&mut commands, &asset_server) {
-            warn!("Failed to load pet model: {:?}, using placeholder model", err);
+            warn!(
+                "Failed to load pet model: {:?}, using placeholder model",
+                err
+            );
             spawn_placeholder_pet(&mut commands, &asset_server);
         }
 
@@ -577,11 +590,11 @@ mod gameplay {
         commands.init_resource::<InteractionResources>();
 
         // Set up UI
-        setup_game_ui(&mut commands);
+        setup_game_ui(&mut commands, camera_entity);
     }
 
     // Set up game UI
-    fn setup_game_ui(commands: &mut Commands) {
+    fn setup_game_ui(commands: &mut Commands, camera_entity: Entity) {
         // Create root UI node
         commands
             .spawn((
@@ -591,6 +604,7 @@ mod gameplay {
                     flex_direction: FlexDirection::Column,
                     ..default()
                 },
+                UiTargetCamera(camera_entity),
                 // NodeInsets {
                 //     padding: UiRect::all(Val::Px(10.0)),
                 //     ..default()
@@ -897,7 +911,7 @@ mod gameplay {
         commands.spawn(
             (PetModelLoading {
                 gltf_handle: pet_gltf_handle,
-                scale: Vec3::splat(1.0),
+                scale: Vec3::splat(0.2),
             }),
         );
 
@@ -918,24 +932,29 @@ mod gameplay {
         gltf_assets: Res<Assets<Gltf>>,
         mut loading_models: Query<(Entity, &PetModelLoading)>,
         animations: Res<Assets<AnimationClip>>,
+        mut scene_spawner: ResMut<SceneSpawner>,
     ) {
         // Check if asset events occurred
-        // let mut changed_assets = Vec::new();
-        // for event in gltf_events.iter() {
-        //     if let AssetEvent::LoadedWithDependencies { id } = event {
-        //         changed_assets.push(id.clone());
-        //     }
-        // }
+        let mut changed_assets = Vec::new();
+        for event in gltf_events.read() {
+            if let AssetEvent::LoadedWithDependencies { id } = event {
+                changed_assets.push(id.clone());
+            }
+        }
 
         // Process loaded models
         for (entity, loading) in &mut loading_models {
             // Check if model is loaded
             if let Some(gltf) = gltf_assets.get(&loading.gltf_handle) {
                 // Create pet entity and components
+                info!("Pet model loaded, spawning pet entity");
                 let pet_entity = commands
                     .spawn((
-                        // Spatial::default(),
-                        Transform::default(),
+                        Transform {
+                            translation: Vec3::ZERO,
+                            rotation: Quat::IDENTITY,
+                            scale: loading.scale,
+                        },
                         GlobalTransform::default(),
                         PetStats {
                             health: 100,
@@ -962,26 +981,16 @@ mod gameplay {
                             model_handle: gltf.scenes[0].clone(),
                             scale: loading.scale,
                         },
-                        Name::new("Virtual Pet")
+                        Name::new("Virtual Pet"),
                     ))
                     .id();
 
                 // Create animation player
                 let animation_player = commands.spawn(AnimationPlayer::default()).id();
 
-                // Instantiate scene as child of pet entity
-                commands.entity(pet_entity).with_children(|parent| {
-                    parent.spawn((
-                        // Scene {
-                        //     scene: gltf.scenes[0].clone(),
-                        //     ..default()
-                        // },
-                        Transform::from_scale(loading.scale),
-                    ));
+                scene_spawner.spawn_as_child(gltf.scenes[0].clone(), pet_entity);
 
-                    // Add animation player as child of pet
-                    // parent.entity(animation_player);
-                });
+                commands.entity(pet_entity).add_child(animation_player);
 
                 // Update pet animation component, associate with animation player
                 commands.entity(pet_entity).insert(PetAnimation {
@@ -996,15 +1005,13 @@ mod gameplay {
                 });
 
                 // Play default animation if available
-                // if let Some(animation) = gltf.animations.first() {
-                //     if let Some(player) = commands.get_entity(animation_player) {
-                //         player
-                //             .insert(AnimationPlayer::default())
-                //             .with_children(|parent| {
-                //                 parent.spawn(animation.clone());
-                //             });
-                //     }
-                // }
+                if let Some(animation) = gltf.animations.first() {
+                    if let Ok(mut player) = commands.get_entity(animation_player) {
+                        player.insert(AnimationPlayer::default());
+                        // 播放动画
+                        // player.insert(animation.clone()); // 或者用 AnimationPlayer::play(animation.clone())
+                    }
+                }
 
                 // Remove loading component
                 commands.entity(entity).despawn();
@@ -1055,6 +1062,90 @@ mod gameplay {
                 "Game time: Day {} {}:{}, elapsed {} minutes",
                 game_time.day, game_time.hour, game_time.minute, total_minutes
             );
+        }
+    }
+
+    // Handle keyboard input for pet movement
+    pub fn handle_pet_keyboard_input(
+        keyboard_input: Res<ButtonInput<KeyCode>>,
+        mut pet_query: Query<&mut PetBehavior>,
+    ) {
+        // Only process keyboard input for the pet if there's exactly one pet
+        if let Ok(mut behavior) = pet_query.single_mut() {
+            let mut move_direction = Vec3::ZERO;
+
+            // Check WSAD keys
+            if keyboard_input.pressed(KeyCode::KeyW) {
+                move_direction.z -= 1.0;
+            }
+            if keyboard_input.pressed(KeyCode::KeyS) {
+                move_direction.z += 1.0;
+            }
+            if keyboard_input.pressed(KeyCode::KeyA) {
+                move_direction.x -= 1.0;
+            }
+            if keyboard_input.pressed(KeyCode::KeyD) {
+                move_direction.x += 1.0;
+            }
+
+            // Normalize direction vector if any keys are pressed
+            if move_direction != Vec3::ZERO {
+                move_direction = move_direction.normalize();
+
+                // Set target position based on current position and direction
+                behavior.current_action = PetAction::Walking;
+                behavior.action_timer.reset();
+                behavior.target_position = Some(move_direction);
+            } else if behavior.current_action == PetAction::Walking {
+                // If no keys are pressed and pet was walking, set to idle
+                behavior.current_action = PetAction::Idle;
+                behavior.target_position = None;
+            }
+        }
+    }
+
+    // Move pet based on keyboard input
+    pub fn move_pet(
+        mut pet_query: Query<(&mut Transform, &mut PetBehavior, &mut PetAnimation)>,
+        time: Res<Time>,
+    ) {
+        // Movement speed
+        const MOVEMENT_SPEED: f32 = 0.5;
+
+        if let Ok((mut transform, mut behavior, mut animation)) = pet_query.single_mut() {
+            match behavior.current_action {
+                PetAction::Walking => {
+                    // If we have a movement direction
+                    if let Some(direction) = behavior.target_position.as_ref() {
+                        // Update position based on direction and speed
+                        transform.translation += *direction * MOVEMENT_SPEED * time.delta_secs();
+
+                        // Keep pet at a consistent Y position (ground level)
+                        transform.translation.y = 0.3; // Adjust this value based on your pet's scale
+
+                        // Make pet face the movement direction
+                        if *direction != Vec3::ZERO {
+                            let forward = -(*direction);
+                            let rotation = Quat::from_rotation_arc(Vec3::Z, forward.normalize());
+                            transform.rotation = rotation;
+                        }
+
+                        // Set walking animation
+                        if animation.current_animation != "walk" {
+                            animation.current_animation = "walk".to_string();
+                        }
+                    }
+                }
+                PetAction::Idle => {
+                    // Set idle animation when not moving
+                    if animation.current_animation != "idle" {
+                        animation.current_animation = "idle".to_string();
+                    }
+                }
+                _ => {
+                    // For other actions (eating, playing, etc.), we'll let the existing code handle animations
+                }
+            }
         }
     }
 
